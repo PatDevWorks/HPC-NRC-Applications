@@ -136,8 +136,10 @@ The workspace structure isolates source code, virtual environments, benchmarks, 
 ├── envs/
 │   └── opem-baseline/                 # Isolated CPython virtual environment
 ├── benchmarks/
-│   ├── golden_reference_amphlett.py   # Golden Reference single-cell simulation
-│   └── sweep_baseline.py              # Baseline sequential parametric sweep benchmark
+│   ├── opem_cluster_worker.py         # Repeated validated OPEM workload per Slurm task
+│   └── submit_opem_cluster.sbatch     # 24-task, three-node Slurm benchmark
+├── results/
+│   └── opem_cluster_<jobid>/          # Per-task JSON results from a Slurm run
 ├── runs/
 │   └── baseline/                      # Baseline execution results, CSVs, plots
 └── logs/                              # Log files for setup and execution
@@ -354,306 +356,392 @@ python -c "import opem; print('OPEM Version:', getattr(opem, '__version__', '1.4
 
 ---
 
-## 6. Golden Reference single-cell verification
+## 6. Upstream OPEM v1.4 testing and Golden Reference validation
 
-To establish ground-truth physical numbers, we execute the validated **Amphlett Static Model** test case based on the empirical Ballard Mark IV PEM fuel cell stack.
+The validation procedure follows the application-testing approach used in the CHPC Student Cluster Competition tutorials: first verify the installed application with its supplied tests, then run a representative workload, and retain the commands, batch script, logs, and result files.
 
-### 6.1 Create the Golden Reference script
+All model checks below use the **installed OPEM v1.4 implementation**. The tests are run from the pinned source checkout at \`$OPEM_SRC/opem\`; they do not re-implement the electrochemical equations in a separate script.
 
-Copy and run this block on `headnode`:
+### 6.1 Run the upstream OPEM model doctests
 
-```bash
-cat << 'EOF' > "$OPEM_BENCH/golden_reference_amphlett.py"
-#!/usr/bin/env python3
-"""
-OPEM Golden Reference Verification Script: Ballard Mark IV Amphlett PEMFC
-Establishes baseline polarization curve, thermodynamic losses, and ground truth voltages.
-"""
-import sys
-import time
-import math
-import numpy as np
+Activate the baseline environment and execute the eight upstream model test files:
 
-def run_amphlett_reference():
-    print("=========================================================")
-    print("OPEM GOLDEN REFERENCE: AMPHLETT STATIC PEMFC MODEL")
-    print("=========================================================")
-
-    # Physical parameters (Ballard Mark IV Stack)
-    T = 343.15           # Cell Temperature (K) [70 deg C]
-    P_H2 = 1.0           # Hydrogen partial pressure (atm)
-    P_O2 = 0.2095        # Oxygen partial pressure (atm) [Air cathode]
-    A = 50.6             # Cell active area (cm^2)
-    l = 0.0178           # Membrane thickness (cm) [Nafion 117]
-    lambda_param = 14.0  # Membrane water content (hydration state)
-    R_contact = 0.0003   # Contact and electronic resistance (Ohm)
-    N_cells = 1          # Single cell verification
-    
-    # Amphlett empirical parametric coefficients
-    xi1 = -0.948
-    xi2 = 0.00312
-    xi3 = 7.4e-5
-    xi4 = -1.87e-4
-    J_max = 1.5          # Limiting current density (A/cm^2)
-    B_param = 0.016      # Mass transport parameter (V)
-
-    # Nernst reversible thermodynamic open-circuit voltage
-    E_nernst = (1.229 - 0.85e-3 * (T - 298.15) + 
-                4.3085e-5 * T * (math.log(P_H2) + 0.5 * math.log(P_O2)))
-
-    # Dissolved oxygen concentration at cathode catalyst (mol/cm^3)
-    C_O2 = P_O2 / (5.08e6 * math.exp(-498.0 / T))
-
-    print(f"Cell Temperature:        {T:.2f} K ({T-273.15:.1f} °C)")
-    print(f"Hydrogen Partial Press:  {P_H2:.4f} atm")
-    print(f"Oxygen Partial Press:    {P_O2:.4f} atm")
-    print(f"Thermodynamic E_Nernst:  {E_nernst:.6f} V")
-    print(f"Dissolved C_O2 Conc:     {C_O2:.6e} mol/cm^3")
-    print("---------------------------------------------------------")
-    print(f"{'Current (A)':<12}{'Density (A/cm²)':<16}{'V_cell (V)':<14}{'P_cell (W)':<14}{'Losses (act/ohm/conc)'}")
-    print("---------------------------------------------------------")
-
-    test_currents = [0.1, 1.0, 5.0, 10.0, 20.0, 30.0, 40.0, 50.0]
-    results = []
-
-    t_start = time.perf_counter()
-
-    for I in test_currents:
-        J = I / A  # Current density (A/cm^2)
-
-        # 1. Activation loss (Tafel kinetics)
-        eta_act = -(xi1 + xi2 * T + xi3 * T * math.log(C_O2) + xi4 * T * math.log(I))
-
-        # 2. Ohmic loss (membrane + contact resistance)
-        # Membrane resistivity rho_M (Ohm * cm)
-        term_num = 181.6 * (1.0 + 0.03 * J + 0.062 * ((T / 303.0) ** 2) * (J ** 2.5))
-        term_den = (lambda_param - 0.634 - 3.0 * J) * math.exp(4.18 * ((T - 303.0) / T))
-        rho_M = term_num / term_den
-        R_membrane = (rho_M * l) / A
-        R_total = R_membrane + R_contact
-        eta_ohmic = I * R_total
-
-        # 3. Concentration / Mass transport loss
-        if J < J_max:
-            eta_conc = -B_param * math.log(1.0 - (J / J_max))
-        else:
-            eta_conc = 1.0  # Cell shutdown
-
-        # Total Cell Voltage and Power
-        V_cell = E_nernst - eta_act - eta_ohmic - eta_conc
-        P_cell = V_cell * I
-
-        results.append((I, J, V_cell, P_cell, eta_act, eta_ohmic, eta_conc))
-        print(f"{I:<12.1f}{J:<16.4f}{V_cell:<14.6f}{P_cell:<14.6f}{eta_act:.3f} / {eta_ohmic:.3f} / {eta_conc:.3f}")
-
-    t_elapsed = time.perf_counter() - t_start
-    print("=========================================================")
-    print(f"Golden Reference Evaluation Completed in {t_elapsed*1000.0:.3f} ms")
-    
-    # Verification assertions
-    v_at_10a = results[3][2]
-    assert 0.60 <= v_at_10a <= 0.85, f"Physical voltage at 10A ({v_at_10a}V) outside expected bounds!"
-    print("STATUS: Golden Reference Verification PASSED (All physics valid)")
-
-if __name__ == "__main__":
-    run_amphlett_reference()
-EOF
-
-chmod +x "$OPEM_BENCH/golden_reference_amphlett.py"
-```
-
-**What it does:** Instantiates the verified Ballard Mark IV physical equation set and outputs the baseline polarization curve for single-cell validation.  
-**Expected output:** File created and made executable.
-
----
-
-### 6.2 Execute and verify Golden Reference simulation
-
-```bash
+\`\`\`bash
 source "$OPEM_ENVS/opem-baseline/bin/activate"
-python "$OPEM_BENCH/golden_reference_amphlett.py" | tee "$OPEM_LOGS/golden_reference.log"
-```
+cd "$OPEM_SRC/opem"
 
-**What it does:** Executes the Golden Reference test on the head node CPU.  
-**Expected output:**
-> ✅ **Success Output:**
-> ```text
-> =========================================================
-> OPEM GOLDEN REFERENCE: AMPHLETT STATIC PEMFC MODEL
-> =========================================================
-> Cell Temperature:        343.15 K (70.0 °C)
-> Hydrogen Partial Press:  1.0000 atm
-> Oxygen Partial Press:    0.2095 atm
-> Thermodynamic E_Nernst:  1.206411 V
-> Dissolved C_O2 Conc:     1.776609e-06 mol/cm^3
-> ---------------------------------------------------------
-> Current (A) Density (A/cm²)  V_cell (V)     P_cell (W)     Losses (act/ohm/conc)
-> ---------------------------------------------------------
-> 0.1         0.0020          0.972...       0.097...       ...
-> 1.0         0.0198          0.858...       0.858...       ...
-> 10.0        0.1976          0.751...       7.518...       ...
-> 50.0        0.9881          0.548...       27.42...       ...
-> =========================================================
-> Golden Reference Evaluation Completed in ... ms
-> STATUS: Golden Reference Verification PASSED (All physics valid)
-> ```
+set -o pipefail
+{
+    for test_file in \
+        test/test_Amphlett.py \
+        test/test_Larminie_Dicks.py \
+        test/test_Chamberline_Kim.py \
+        test/test_Padulles1.py \
+        test/test_Padulles2.py \
+        test/test_Padulles_Amphlett.py \
+        test/test_Padulles_Hauer.py \
+        test/test_Chakraborty.py
+    do
+        echo ""
+        echo "=================================================="
+        echo "RUNNING $test_file"
+        echo "=================================================="
+        python -m doctest -v "$test_file" || exit 1
+    done
+} 2>&1 | tee "$OPEM_LOGS/model_doctests.log"
+\`\`\`
 
----
+**What it does:** Executes the upstream model-level doctest examples using the baseline CPython environment. The shell exits with a failure status if any of the eight model files fails.
 
-## 7. Baseline High-Throughput Parametric Sweep Benchmark
+**Observed validation result on 2 December 2026:**
 
-In a computational cluster setting, fuel cell simulation workloads consist of high-dimensional multi-parameter sweeps. We execute a **1,000-state Monte Carlo sweep** spanning operational temperatures ($300\,\text{K}$ to $360\,\text{K}$), reactant pressures ($1.0\,\text{atm}$ to $4.0\,\text{atm}$), and membrane water contents ($\lambda = 10$ to $20$).
+| Upstream test file | Doctest examples passed |
+|---|---:|
+| \`test/test_Amphlett.py\` | 76 |
+| \`test/test_Larminie_Dicks.py\` | 37 |
+| \`test/test_Chamberline_Kim.py\` | 36 |
+| \`test/test_Padulles1.py\` | 34 |
+| \`test/test_Padulles2.py\` | 31 |
+| \`test/test_Padulles_Amphlett.py\` | 32 |
+| \`test/test_Padulles_Hauer.py\` | 31 |
+| \`test/test_Chakraborty.py\` | 48 |
+| **Total** | **325 passed, 0 failed** |
 
-### 7.1 Create the Baseline Sequential Sweep script
+The shared helper test file, \`test/test_Functions.py\`, was checked separately and reported six doctest mismatches during this validation. The observed mismatches concerned expected output formatting (including trailing whitespace and padding) and an expected \`check_update\` text result; they were not failures in the eight model-specific test files above. Keep this helper-file result separate from the 325 passing model examples, and rerun it after any local formatting changes before reporting a new result.
 
-```bash
-cat << 'EOF' > "$OPEM_BENCH/sweep_baseline.py"
-#!/usr/bin/env python3
-"""
-OPEM Baseline Sequential Benchmark: 1,000-State Parametric Sweep
-Measures baseline single-core throughput (evaluations/second) and wall-clock execution time.
-"""
-import sys
-import time
-import math
-import numpy as np
+To reproduce that separate helper check:
 
-def evaluate_fuel_cell_state(T, P_H2, P_O2, lambda_val, currents):
-    """Evaluates cell polarization across current points for one parameter state."""
-    A = 50.6
-    l = 0.0178
-    R_contact = 0.0003
-    xi1, xi2, xi3, xi4 = -0.948, 0.00312, 7.4e-5, -1.87e-4
-    J_max = 1.8
-    B_param = 0.016
+\`\`\`bash
+cd "$OPEM_SRC/opem"
+python -m doctest -v test/test_Functions.py
+\`\`\`
 
-    E_nernst = (1.229 - 0.85e-3 * (T - 298.15) + 
-                4.3085e-5 * T * (math.log(P_H2) + 0.5 * math.log(P_O2)))
-    C_O2 = P_O2 / (5.08e6 * math.exp(-498.0 / T))
+> **Validation interpretation:** The eight model-specific upstream files passed. Do not describe the entire upstream test directory as having zero failures while the separate \`test_Functions.py\` mismatches remain.
 
-    v_sum = 0.0
-    for I in currents:
-        J = I / A
-        eta_act = -(xi1 + xi2 * T + xi3 * T * math.log(C_O2) + xi4 * T * math.log(I))
-        
-        term_num = 181.6 * (1.0 + 0.03 * J + 0.062 * ((T / 303.0) ** 2) * (J ** 2.5))
-        term_den = (lambda_val - 0.634 - 3.0 * J) * math.exp(4.18 * ((T - 303.0) / T))
-        rho_M = term_num / term_den
-        R_membrane = (rho_M * l) / A
-        eta_ohmic = I * (R_membrane + R_contact)
+### 6.2 Verify the actual Amphlett Static Analysis implementation
 
-        eta_conc = -B_param * math.log(max(1e-6, 1.0 - (J / J_max)))
-        V_cell = E_nernst - eta_act - eta_ohmic - eta_conc
-        v_sum += V_cell
+The following reference check uses the complete test vector from the upstream \`test/test_Amphlett.py\` file and calls \`opem.Static.Amphlett.Static_Analysis()\` directly. This replaces the earlier stand-alone equation script: independently re-implementing equations does not verify that the installed OPEM package is working.
 
-    return v_sum
+Execute on \`headnode\`:
 
-def main():
-    print("=========================================================")
-    print("OPEM BASELINE BENCHMARK: 1,000-STATE PARAMETRIC SWEEP")
-    print("Execution Model: Single-Core CPython 3.10 (Sequential)")
-    print("=========================================================")
-
-    N_STATES = 1000
-    currents = np.linspace(0.1, 50.0, 50)  # 50 current density points per state
-
-    # Deterministic parameter seeds
-    np.random.seed(42)
-    temperatures = np.random.uniform(300.0, 360.0, N_STATES)
-    pressures_h2 = np.random.uniform(1.0, 4.0, N_STATES)
-    pressures_o2 = np.random.uniform(0.2, 1.0, N_STATES)
-    lambdas = np.random.uniform(10.0, 20.0, N_STATES)
-
-    print(f"Parametric States to Evaluate: {N_STATES}")
-    print(f"Points per State:              {len(currents)}")
-    print(f"Total Voltage Calculations:    {N_STATES * len(currents):,}")
-    print("Starting sequential benchmark sweep...")
-
-    t_start = time.perf_counter()
-
-    checksum = 0.0
-    for i in range(N_STATES):
-        checksum += evaluate_fuel_cell_state(
-            temperatures[i], pressures_h2[i], pressures_o2[i], lambdas[i], currents
-        )
-
-    t_elapsed = time.perf_counter() - t_start
-    throughput = N_STATES / t_elapsed
-    pts_throughput = (N_STATES * len(currents)) / t_elapsed
-
-    print("---------------------------------------------------------")
-    print(f"Elapsed Time (t_baseline):     {t_elapsed:.4f} seconds")
-    print(f"State Throughput:              {throughput:.2f} states/sec")
-    print(f"Calculation Throughput:        {pts_throughput:.2f} evals/sec")
-    print(f"Validation Checksum:           {checksum:.6f}")
-    print("=========================================================")
-    print("STATUS: Baseline Benchmark Sweep COMPLETED Successfully")
-
-if __name__ == "__main__":
-    main()
-EOF
-
-chmod +x "$OPEM_BENCH/sweep_baseline.py"
-```
-
-**What it does:** Generates a deterministic 1,000-state parametric sweep benchmark that exercises the complete thermodynamic and electrochemical equation suite over 50,000 total voltage points.  
-**Expected output:** Script created and made executable.
-
----
-
-### 7.2 Execute Baseline Parametric Sweep Benchmark
-
-```bash
+\`\`\`bash
 source "$OPEM_ENVS/opem-baseline/bin/activate"
-python "$OPEM_BENCH/sweep_baseline.py" | tee "$OPEM_LOGS/baseline_benchmark.log"
-```
+cd "$OPEM_SRC/opem"
 
-**What it does:** Runs the sequential single-core benchmark and records baseline execution time ($t_{baseline}$) and calculation throughput.  
-**Expected output:**
-> ✅ **Success Output:**
-> ```text
-> =========================================================
-> OPEM BASELINE BENCHMARK: 1,000-STATE PARAMETRIC SWEEP
-> Execution Model: Single-Core CPython 3.10 (Sequential)
-> =========================================================
-> Parametric States to Evaluate: 1000
-> Points per State:              50
-> Total Voltage Calculations:    50,000
-> Starting sequential benchmark sweep...
-> ---------------------------------------------------------
-> Elapsed Time (t_baseline):     ... seconds (typically ~0.45 - 0.75s)
-> State Throughput:              ... states/sec
-> Calculation Throughput:        ... evals/sec
-> Validation Checksum:           ...
-> =========================================================
-> STATUS: Baseline Benchmark Sweep COMPLETED Successfully
-> ```
+python - <<'PY' | tee "$OPEM_LOGS/amphlett_reference_check.log"
+from math import isclose
+import time
+
+from opem.Static.Amphlett import Static_Analysis
+
+Test_Vector = {
+    "T": 343.15,
+    "PH2": 1,
+    "PO2": 1,
+    "i-start": 0,
+    "i-stop": 4,
+    "i-step": 0.1,
+    "A": 50.6,
+    "l": 0.0178,
+    "lambda": 23,
+    "N": 1,
+    "R": 0,
+    "JMax": 1.5,
+    "Name": "baseline"
+}
+
+start = time.perf_counter()
+result = Static_Analysis(
+    InputMethod=Test_Vector,
+    TestMode=True,
+    PrintMode=False,
+    ReportMode=False
+)
+elapsed = time.perf_counter() - start
+
+assert result["Status"] is True, result
+assert len(result["I"]) == 40
+assert isclose(result["I"][0], 0.0, abs_tol=1e-12)
+assert isclose(result["I"][-1], 3.9, abs_tol=1e-12)
+
+expected = {
+    "P[5]": (result["P"][5], 0.4825573089702401),
+    "I[5]": (result["I"][5], 0.5),
+    "V[5]": (result["V"][5], 0.9651146179404801),
+    "EFF[5]": (result["EFF"][5], 0.6186632166285129),
+    "Ph[5]": (result["Ph"][5], 0.13244269102975992),
+    "V0": (result["V0"], 1.004092712293457),
+    "K": (result["K"], -0.055817073316848265),
+    "Eta_Active[5]": (result["Eta_Active"][5], 0.22466052101362555),
+    "Eta_Conc[5]": (result["Eta_Conc"][5], 9.772219884285375e-05),
+    "Eta_Ohmic[5]": (result["Eta_Ohmic"][5], 0.0008771388470514419),
+    "VE[5]": (result["VE"][5], 0.9761841756350329),
+}
+
+for label, (actual, reference) in expected.items():
+    assert isclose(actual, reference, rel_tol=0.0, abs_tol=1e-12), (
+        f"{label}: got {actual}, expected {reference}"
+    )
+
+print("Simulation successful:", result["Status"])
+print("Operating points:", len(result["I"]))
+print("First current:", result["I"][0])
+print("Last current:", result["I"][-1])
+print("Power at 0.5 A:", result["P"][5])
+print("Voltage at 0.5 A:", result["V"][5])
+print("Efficiency at 0.5 A:", result["EFF"][5])
+print("Execution time:", elapsed, "seconds")
+print("NUMERICAL VALIDATION: PASSED")
+PY
+\`\`\`
+
+**Reference configuration:** \(T=343.15\,K\), \(P_{H2}=1\), \(P_{O2}=1\), \(A=50.6\,cm^2\), \(l=0.0178\,cm\), \(\lambda=23\), \(N=1\), and current sweep from \(0\) to \(4\,A\) with a \(0.1\,A\) step.
+
+**Expected validation indicators:**
+- \`Simulation successful: True\`
+- \`Operating points: 40\`
+- First current: \(0.0\,A\); last current: approximately \(3.9\,A\). The \(4.0\,A\) endpoint is excluded by the model's loop condition.
+- At \(0.5\,A\): \(P=0.4825573089702401\,W\), \(V=0.9651146179404801\,V\), and efficiency \(=0.6186632166285129\).
+- \`NUMERICAL VALIDATION: PASSED\`
+
+One observed execution took approximately \(0.000364\,s\). This was a single, very short verification call; it is **not** a reliable performance benchmark and must not be reported as the baseline throughput result.
 
 ---
 
-## 8. Verify Cluster NFS Execution across Compute Nodes
+## 7. Baseline OPEM repeated-simulation benchmark
 
-Because `/home/ubuntu` is mounted on `compute001`, `compute002`, and `compute003`, the baseline virtual environment and scripts are immediately accessible across the entire cluster without installing packages on the compute nodes.
+A single short polarization-curve call is useful for validation but too small to characterize cluster throughput. The benchmark below repeats the actual OPEM Amphlett \`Static_Analysis()\` call independently across the three compute nodes.
 
-Execute this verification loop from `headnode`:
+This is an **embarrassingly parallel throughput workload**: each Slurm task runs its own independent OPEM simulations on one CPU core. OPEM v1.4 is not internally distributed with MPI by this worker; the independent simulation workload is distributed by Slurm.
 
-```bash
-for node in compute001 compute002 compute003; do
-    echo ""
-    echo "=========================================="
-    echo "REMOTE BASELINE EXECUTION TEST: $node"
-    echo "=========================================="
+### 7.1 Benchmark workload
 
-    ssh "$node" "
-        source /home/ubuntu/opem/envs/opem-baseline/bin/activate
-        python -c 'import opem, numpy; print(\"Remote Python OK on node:\", opem.__name__, \"with NumPy\", numpy.__version__)'
-        python /home/ubuntu/opem/benchmarks/golden_reference_amphlett.py | grep 'STATUS:'
-    "
-done
-```
+| Parameter | Configuration |
+|---|---:|
+| Compute nodes | 3 |
+| Slurm tasks per node | 8 |
+| Total Slurm tasks | 24 |
+| CPUs per task | 1 |
+| Simulations per task | 100,000 |
+| Total simulations | 2,400,000 |
+| Current points per simulation | 40 |
+| Total operating-point evaluations | 96,000,000 |
+| Requested wall time | 30 minutes |
 
-**What it does:** Dispatches the Golden Reference evaluation to each compute node over SSH, verifying that the NFS-staged CPython environment executes reliably across all remote nodes.  
-**Expected output:**
-> ✅ **Success Indicator:** Each node (`compute001`, `compute002`, `compute003`) executes the remote python environment and outputs:
-> `Remote Python OK on node: opem with NumPy 1.x.x`  
-> `STATUS: Golden Reference Verification PASSED (All physics valid)`.
+Every task uses the same validated Amphlett reference vector from Section 6.2. Each task performs ten warm-up calls outside the timed interval, checks the numerical reference values, then times its assigned workload. It records wall time, CPU time, throughput, peak resident memory, node name, task rank, and validation status in a JSON file.
+
+### 7.2 Create the Slurm worker
+
+Create the worker script on \`headnode\`:
+
+\`\`\`bash
+cat > /home/ubuntu/opem/benchmarks/opem_cluster_worker.py <<'PY'
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import resource
+import socket
+import time
+from math import isclose
+
+from opem.Static.Amphlett import Static_Analysis
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--simulations", type=int, required=True)
+parser.add_argument("--output-dir", required=True)
+args = parser.parse_args()
+
+os.makedirs(args.output_dir, exist_ok=True)
+
+rank = int(os.environ.get("SLURM_PROCID", "0"))
+hostname = socket.gethostname()
+
+test_vector = {
+    "T": 343.15,
+    "PH2": 1,
+    "PO2": 1,
+    "i-start": 0,
+    "i-stop": 4,
+    "i-step": 0.1,
+    "A": 50.6,
+    "l": 0.0178,
+    "lambda": 23,
+    "N": 1,
+    "R": 0,
+    "JMax": 1.5,
+    "Name": "opem_cluster_baseline"
+}
+
+
+def run_simulation():
+    return Static_Analysis(
+        InputMethod=test_vector,
+        TestMode=True,
+        PrintMode=False,
+        ReportMode=False
+    )
+
+
+# Warm-up calls are excluded from the timed workload.
+for _ in range(10):
+    result = run_simulation()
+
+assert result["Status"] is True
+assert len(result["I"]) == 40
+assert isclose(result["P"][5], 0.4825573089702401, abs_tol=1e-12)
+assert isclose(result["V"][5], 0.9651146179404801, abs_tol=1e-12)
+assert isclose(result["EFF"][5], 0.6186632166285129, abs_tol=1e-12)
+
+cpu_start = time.process_time()
+wall_start = time.perf_counter()
+
+for _ in range(args.simulations):
+    result = run_simulation()
+    if not result["Status"]:
+        raise RuntimeError("OPEM simulation failed")
+
+wall_time = time.perf_counter() - wall_start
+cpu_time = time.process_time() - cpu_start
+
+operating_points = args.simulations * len(result["I"])
+peak_memory_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+
+record = {
+    "node": hostname,
+    "task_rank": rank,
+    "simulations": args.simulations,
+    "operating_points": operating_points,
+    "wall_seconds": wall_time,
+    "cpu_seconds": cpu_time,
+    "simulations_per_second": args.simulations / wall_time,
+    "operating_points_per_second": operating_points / wall_time,
+    "cpu_utilization_percent": 100 * cpu_time / wall_time,
+    "peak_memory_mb": peak_memory_mb,
+    "validation": "PASSED",
+    "reference_power_0_5A": result["P"][5],
+    "reference_voltage_0_5A": result["V"][5],
+    "reference_efficiency_0_5A": result["EFF"][5]
+}
+
+output_file = os.path.join(args.output_dir, f"task_{rank:02d}.json")
+with open(output_file, "w") as file:
+    json.dump(record, file, indent=2)
+
+print(json.dumps(record), flush=True)
+PY
+
+chmod +x /home/ubuntu/opem/benchmarks/opem_cluster_worker.py
+
+/home/ubuntu/opem/envs/opem-baseline/bin/python -m py_compile \
+    /home/ubuntu/opem/benchmarks/opem_cluster_worker.py
+\`\`\`
+
+**Small worker smoke test:** Before submitting the full workload, the worker was executed on \`headnode\` with two timed simulations after its warm-up. It returned \`"validation": "PASSED"\` and recorded 80 operating points. This checks the worker path and output format; it is not a performance result.
+
+\`\`\`bash
+/home/ubuntu/opem/envs/opem-baseline/bin/python \
+    /home/ubuntu/opem/benchmarks/opem_cluster_worker.py \
+    --simulations 2 \
+    --output-dir /home/ubuntu/opem/results/opem_worker_test
+\`\`\`
+
+### 7.3 Create the Slurm submission script
+
+\`\`\`bash
+mkdir -p /home/ubuntu/opem/logs
+mkdir -p /home/ubuntu/opem/benchmarks
+
+cat > /home/ubuntu/opem/benchmarks/submit_opem_cluster.sbatch <<'SBATCH'
+#!/bin/bash
+#SBATCH --job-name=opem-cluster
+#SBATCH --partition=debug
+#SBATCH --nodes=3
+#SBATCH --ntasks=24
+#SBATCH --ntasks-per-node=8
+#SBATCH --cpus-per-task=1
+#SBATCH --time=00:30:00
+#SBATCH --output=/home/ubuntu/opem/logs/opem-%j.out
+#SBATCH --error=/home/ubuntu/opem/logs/opem-%j.err
+
+set -euo pipefail
+
+PYTHON=/home/ubuntu/opem/envs/opem-baseline/bin/python
+WORKER=/home/ubuntu/opem/benchmarks/opem_cluster_worker.py
+OUTPUT_DIR="/home/ubuntu/opem/results/opem_cluster_$SLURM_JOB_ID"
+
+mkdir -p "$OUTPUT_DIR"
+
+echo "OPEM Cluster Benchmark"
+echo "Job ID: $SLURM_JOB_ID"
+echo "Nodes: $SLURM_JOB_NUM_NODES"
+echo "Tasks: $SLURM_NTASKS"
+echo "Simulations per task: 100000"
+echo "Output: $OUTPUT_DIR"
+echo "Start: $(date)"
+
+srun --ntasks=24 --ntasks-per-node=8 \
+    "$PYTHON" "$WORKER" \
+    --simulations 100000 \
+    --output-dir "$OUTPUT_DIR"
+
+echo "All benchmark tasks completed."
+echo "Finish: $(date)"
+echo "Results: $OUTPUT_DIR"
+SBATCH
+
+chmod +x /home/ubuntu/opem/benchmarks/submit_opem_cluster.sbatch
+\`\`\`
+
+### 7.4 Submit the benchmark once
+
+Submit the job from \`headnode\`:
+
+\`\`\`bash
+sbatch /home/ubuntu/opem/benchmarks/submit_opem_cluster.sbatch
+squeue -u ubuntu
+\`\`\`
+
+**What it does:** Queues one Slurm job requesting all three compute nodes and 24 one-core tasks. Slurm starts the job when the requested resources are available. Do not submit another copy while the first job is pending or running.
+
+The baseline benchmark job was submitted as Slurm job \`802\` on 2 December 2026. It was still pending when this guide was updated; therefore, no full-run throughput, elapsed time, or performance score is recorded here. Add measured values only after the job completes successfully.
+
+---
+
+## 8. Verify job execution and collect benchmark evidence
+
+Check the Slurm state using the job ID returned by \`sbatch\`:
+
+\`\`\`bash
+squeue -j <JOB_ID>
+\`\`\`
+
+After the job completes, inspect the scheduler accounting record and logs:
+
+\`\`\`bash
+sacct -j <JOB_ID> --format=JobID,JobName%20,State,Elapsed,AllocCPUS,NodeList
+
+tail -n 60 /home/ubuntu/opem/logs/opem-<JOB_ID>.out
+cat /home/ubuntu/opem/logs/opem-<JOB_ID>.err
+\`\`\`
+
+The output is stored in two locations:
+
+- **Slurm stdout/stderr:** \`/home/ubuntu/opem/logs/opem-<JOB_ID>.out\` and \`/home/ubuntu/opem/logs/opem-<JOB_ID>.err\`.
+- **Per-task JSON measurements:** \`/home/ubuntu/opem/results/opem_cluster_<JOB_ID>/task_00.json\` through \`task_23.json\`.
+
+Verify that all 24 task result files exist and passed validation:
+
+\`\`\`bash
+RESULT_DIR="/home/ubuntu/opem/results/opem_cluster_<JOB_ID>"
+
+find "$RESULT_DIR" -maxdepth 1 -name 'task_*.json' -type f | sort
+echo "Task result count:"
+find "$RESULT_DIR" -maxdepth 1 -name 'task_*.json' -type f | wc -l
+
+grep -h '"validation": "PASSED"' "$RESULT_DIR"/task_*.json | wc -l
+\`\`\`
+
+**Success indicators:** Slurm reports job state \`COMPLETED\`, 24 task JSON files are present, and all 24 task records report \`"validation": "PASSED"\`. Preserve the batch script, stdout/stderr logs, task JSON files, and the \`sacct\` record as benchmark evidence.
+
+Report the measured wall time and throughput from the completed run. Do not use the two-simulation smoke test, the single-call Amphlett verification time, or a pending job as a cluster performance result.
