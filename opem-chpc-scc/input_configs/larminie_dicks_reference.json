@@ -1,0 +1,19 @@
+{
+  "model": "Larminie_Dicks_Static_Model",
+  "stack_description": "General PEMFC Analytical Tafel Model",
+  "reference": "Larminie & Dicks (2003), Fuel Cell Systems Explained, 2nd Edition",
+  "parameters": {
+    "E0": 1.229,
+    "A": 0.06,
+    "R_internal": 0.003,
+    "m": 3e-5,
+    "n": 0.008,
+    "i_n": 0.002,
+    "N_cells": 1
+  },
+  "current_sweep": {
+    "i_start": 0.1,
+    "i_stop": 40.0,
+    "i_step": 0.5
+  }
+}

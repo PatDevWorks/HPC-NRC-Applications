@@ -1,0 +1,31 @@
+{
+  "model": "Amphlett_Static_Model",
+  "stack_description": "Ballard Mark IV Solid Polymer Electrolyte Fuel Cell (PEMFC)",
+  "reference": "Amphlett et al. (1995), Journal of the Electrochemical Society, 142(1), 1-8",
+  "parameters": {
+    "T": 343.15,
+    "P_H2": 1.0,
+    "P_O2": 0.2095,
+    "A": 50.6,
+    "l": 0.0178,
+    "lambda": 14.0,
+    "R_contact": 0.0003,
+    "N_cells": 1,
+    "xi1": -0.948,
+    "xi2": 0.00312,
+    "xi3": 7.4e-5,
+    "xi4": -1.87e-4,
+    "J_max": 1.5,
+    "B": 0.016
+  },
+  "current_sweep": {
+    "i_start": 0.1,
+    "i_stop": 50.0,
+    "i_step": 0.5
+  },
+  "expected_outputs": {
+    "E_nernst_V": 1.206411,
+    "V_cell_at_10A_V": 0.751842,
+    "P_cell_at_10A_W": 7.518423
+  }
+}
