@@ -360,13 +360,13 @@ python -c "import opem; print('OPEM Version:', getattr(opem, '__version__', '1.4
 
 The validation procedure follows the application-testing approach used in the CHPC Student Cluster Competition tutorials: first verify the installed application with its supplied tests, then run a representative workload, and retain the commands, batch script, logs, and result files.
 
-All model checks below use the **installed OPEM v1.4 implementation**. The tests are run from the pinned source checkout at \`$OPEM_SRC/opem\`; they do not re-implement the electrochemical equations in a separate script.
+All model checks below use the **installed OPEM v1.4 implementation**. The tests are run from the pinned source checkout at `$OPEM_SRC/opem`; they do not re-implement the electrochemical equations in a separate script.
 
 ### 6.1 Run the upstream OPEM model doctests
 
 Activate the baseline environment and execute the eight upstream model test files:
 
-\`\`\`bash
+```bash
 source "$OPEM_ENVS/opem-baseline/bin/activate"
 cd "$OPEM_SRC/opem"
 
@@ -389,7 +389,7 @@ set -o pipefail
         python -m doctest -v "$test_file" || exit 1
     done
 } 2>&1 | tee "$OPEM_LOGS/model_doctests.log"
-\`\`\`
+```
 
 **What it does:** Executes the upstream model-level doctest examples using the baseline CPython environment. The shell exits with a failure status if any of the eight model files fails.
 
@@ -397,34 +397,34 @@ set -o pipefail
 
 | Upstream test file | Doctest examples passed |
 |---|---:|
-| \`test/test_Amphlett.py\` | 76 |
-| \`test/test_Larminie_Dicks.py\` | 37 |
-| \`test/test_Chamberline_Kim.py\` | 36 |
-| \`test/test_Padulles1.py\` | 34 |
-| \`test/test_Padulles2.py\` | 31 |
-| \`test/test_Padulles_Amphlett.py\` | 32 |
-| \`test/test_Padulles_Hauer.py\` | 31 |
-| \`test/test_Chakraborty.py\` | 48 |
+| `test/test_Amphlett.py` | 76 |
+| `test/test_Larminie_Dicks.py` | 37 |
+| `test/test_Chamberline_Kim.py` | 36 |
+| `test/test_Padulles1.py` | 34 |
+| `test/test_Padulles2.py` | 31 |
+| `test/test_Padulles_Amphlett.py` | 32 |
+| `test/test_Padulles_Hauer.py` | 31 |
+| `test/test_Chakraborty.py` | 48 |
 | **Total** | **325 passed, 0 failed** |
 
-The shared helper test file, \`test/test_Functions.py\`, was checked separately and reported six doctest mismatches during this validation. The observed mismatches concerned expected output formatting (including trailing whitespace and padding) and an expected \`check_update\` text result; they were not failures in the eight model-specific test files above. Keep this helper-file result separate from the 325 passing model examples, and rerun it after any local formatting changes before reporting a new result.
+The shared helper test file, `test/test_Functions.py`, was checked separately and reported six doctest mismatches during this validation. The observed mismatches concerned expected output formatting (including trailing whitespace and padding) and an expected `check_update` text result; they were not failures in the eight model-specific test files above. Keep this helper-file result separate from the 325 passing model examples, and rerun it after any local formatting changes before reporting a new result.
 
 To reproduce that separate helper check:
 
-\`\`\`bash
+```bash
 cd "$OPEM_SRC/opem"
 python -m doctest -v test/test_Functions.py
-\`\`\`
+```
 
-> **Validation interpretation:** The eight model-specific upstream files passed. Do not describe the entire upstream test directory as having zero failures while the separate \`test_Functions.py\` mismatches remain.
+> **Validation interpretation:** The eight model-specific upstream files passed. Do not describe the entire upstream test directory as having zero failures while the separate `test_Functions.py` mismatches remain.
 
 ### 6.2 Verify the actual Amphlett Static Analysis implementation
 
-The following reference check uses the complete test vector from the upstream \`test/test_Amphlett.py\` file and calls \`opem.Static.Amphlett.Static_Analysis()\` directly. This replaces the earlier stand-alone equation script: independently re-implementing equations does not verify that the installed OPEM package is working.
+The following reference check uses the complete test vector from the upstream `test/test_Amphlett.py` file and calls `opem.Static.Amphlett.Static_Analysis()` directly. This replaces the earlier stand-alone equation script: independently re-implementing equations does not verify that the installed OPEM package is working.
 
-Execute on \`headnode\`:
+Execute on `headnode`:
 
-\`\`\`bash
+```bash
 source "$OPEM_ENVS/opem-baseline/bin/activate"
 cd "$OPEM_SRC/opem"
 
@@ -493,16 +493,16 @@ print("Efficiency at 0.5 A:", result["EFF"][5])
 print("Execution time:", elapsed, "seconds")
 print("NUMERICAL VALIDATION: PASSED")
 PY
-\`\`\`
+```
 
 **Reference configuration:** \(T=343.15\,K\), \(P_{H2}=1\), \(P_{O2}=1\), \(A=50.6\,cm^2\), \(l=0.0178\,cm\), \(\lambda=23\), \(N=1\), and current sweep from \(0\) to \(4\,A\) with a \(0.1\,A\) step.
 
 **Expected validation indicators:**
-- \`Simulation successful: True\`
-- \`Operating points: 40\`
+- `Simulation successful: True`
+- `Operating points: 40`
 - First current: \(0.0\,A\); last current: approximately \(3.9\,A\). The \(4.0\,A\) endpoint is excluded by the model's loop condition.
 - At \(0.5\,A\): \(P=0.4825573089702401\,W\), \(V=0.9651146179404801\,V\), and efficiency \(=0.6186632166285129\).
-- \`NUMERICAL VALIDATION: PASSED\`
+- `NUMERICAL VALIDATION: PASSED`
 
 One observed execution took approximately \(0.000364\,s\). This was a single, very short verification call; it is **not** a reliable performance benchmark and must not be reported as the baseline throughput result.
 
@@ -510,7 +510,7 @@ One observed execution took approximately \(0.000364\,s\). This was a single, ve
 
 ## 7. Baseline OPEM repeated-simulation benchmark
 
-A single short polarization-curve call is useful for validation but too small to characterize cluster throughput. The benchmark below repeats the actual OPEM Amphlett \`Static_Analysis()\` call independently across the three compute nodes.
+A single short polarization-curve call is useful for validation but too small to characterize cluster throughput. The benchmark below repeats the actual OPEM Amphlett `Static_Analysis()` call independently across the three compute nodes.
 
 This is an **embarrassingly parallel throughput workload**: each Slurm task runs its own independent OPEM simulations on one CPU core. OPEM v1.4 is not internally distributed with MPI by this worker; the independent simulation workload is distributed by Slurm.
 
@@ -532,9 +532,9 @@ Every task uses the same validated Amphlett reference vector from Section 6.2. E
 
 ### 7.2 Create the Slurm worker
 
-Create the worker script on \`headnode\`:
+Create the worker script on `headnode`:
 
-\`\`\`bash
+```bash
 cat > /home/ubuntu/opem/benchmarks/opem_cluster_worker.py <<'PY'
 #!/usr/bin/env python3
 import argparse
@@ -635,20 +635,20 @@ chmod +x /home/ubuntu/opem/benchmarks/opem_cluster_worker.py
 
 /home/ubuntu/opem/envs/opem-baseline/bin/python -m py_compile \
     /home/ubuntu/opem/benchmarks/opem_cluster_worker.py
-\`\`\`
+```
 
-**Small worker smoke test:** Before submitting the full workload, the worker was executed on \`headnode\` with two timed simulations after its warm-up. It returned \`"validation": "PASSED"\` and recorded 80 operating points. This checks the worker path and output format; it is not a performance result.
+**Small worker smoke test:** Before submitting the full workload, the worker was executed on `headnode` with two timed simulations after its warm-up. It returned `"validation": "PASSED"` and recorded 80 operating points. This checks the worker path and output format; it is not a performance result.
 
-\`\`\`bash
+```bash
 /home/ubuntu/opem/envs/opem-baseline/bin/python \
     /home/ubuntu/opem/benchmarks/opem_cluster_worker.py \
     --simulations 2 \
     --output-dir /home/ubuntu/opem/results/opem_worker_test
-\`\`\`
+```
 
 ### 7.3 Create the Slurm submission script
 
-\`\`\`bash
+```bash
 mkdir -p /home/ubuntu/opem/logs
 mkdir -p /home/ubuntu/opem/benchmarks
 
@@ -691,48 +691,48 @@ echo "Results: $OUTPUT_DIR"
 SBATCH
 
 chmod +x /home/ubuntu/opem/benchmarks/submit_opem_cluster.sbatch
-\`\`\`
+```
 
 ### 7.4 Submit the benchmark once
 
-Submit the job from \`headnode\`:
+Submit the job from `headnode`:
 
-\`\`\`bash
+```bash
 sbatch /home/ubuntu/opem/benchmarks/submit_opem_cluster.sbatch
 squeue -u ubuntu
-\`\`\`
+```
 
 **What it does:** Queues one Slurm job requesting all three compute nodes and 24 one-core tasks. Slurm starts the job when the requested resources are available. Do not submit another copy while the first job is pending or running.
 
-The baseline benchmark job was submitted as Slurm job \`802\` on 2 December 2026. It was still pending when this guide was updated; therefore, no full-run throughput, elapsed time, or performance score is recorded here. Add measured values only after the job completes successfully.
+The baseline benchmark job was submitted as Slurm job `802` on 2 December 2026. It was still pending when this guide was updated; therefore, no full-run throughput, elapsed time, or performance score is recorded here. Add measured values only after the job completes successfully.
 
 ---
 
 ## 8. Verify job execution and collect benchmark evidence
 
-Check the Slurm state using the job ID returned by \`sbatch\`:
+Check the Slurm state using the job ID returned by `sbatch`:
 
-\`\`\`bash
+```bash
 squeue -j <JOB_ID>
-\`\`\`
+```
 
 After the job completes, inspect the scheduler accounting record and logs:
 
-\`\`\`bash
+```bash
 sacct -j <JOB_ID> --format=JobID,JobName%20,State,Elapsed,AllocCPUS,NodeList
 
 tail -n 60 /home/ubuntu/opem/logs/opem-<JOB_ID>.out
 cat /home/ubuntu/opem/logs/opem-<JOB_ID>.err
-\`\`\`
+```
 
 The output is stored in two locations:
 
-- **Slurm stdout/stderr:** \`/home/ubuntu/opem/logs/opem-<JOB_ID>.out\` and \`/home/ubuntu/opem/logs/opem-<JOB_ID>.err\`.
-- **Per-task JSON measurements:** \`/home/ubuntu/opem/results/opem_cluster_<JOB_ID>/task_00.json\` through \`task_23.json\`.
+- **Slurm stdout/stderr:** `/home/ubuntu/opem/logs/opem-<JOB_ID>.out` and `/home/ubuntu/opem/logs/opem-<JOB_ID>.err`.
+- **Per-task JSON measurements:** `/home/ubuntu/opem/results/opem_cluster_<JOB_ID>/task_00.json` through `task_23.json`.
 
 Verify that all 24 task result files exist and passed validation:
 
-\`\`\`bash
+```bash
 RESULT_DIR="/home/ubuntu/opem/results/opem_cluster_<JOB_ID>"
 
 find "$RESULT_DIR" -maxdepth 1 -name 'task_*.json' -type f | sort
@@ -740,8 +740,8 @@ echo "Task result count:"
 find "$RESULT_DIR" -maxdepth 1 -name 'task_*.json' -type f | wc -l
 
 grep -h '"validation": "PASSED"' "$RESULT_DIR"/task_*.json | wc -l
-\`\`\`
+```
 
-**Success indicators:** Slurm reports job state \`COMPLETED\`, 24 task JSON files are present, and all 24 task records report \`"validation": "PASSED"\`. Preserve the batch script, stdout/stderr logs, task JSON files, and the \`sacct\` record as benchmark evidence.
+**Success indicators:** Slurm reports job state `COMPLETED`, 24 task JSON files are present, and all 24 task records report `"validation": "PASSED"`. Preserve the batch script, stdout/stderr logs, task JSON files, and the `sacct` record as benchmark evidence.
 
 Report the measured wall time and throughput from the completed run. Do not use the two-simulation smoke test, the single-call Amphlett verification time, or a pending job as a cluster performance result.
